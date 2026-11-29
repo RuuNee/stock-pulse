@@ -643,7 +643,12 @@ def smoke(fetcher: Fetcher | None = None) -> int:
 
     log.step("속보 감시 점검")
     body = fetcher.get(WATCH_DART_RSS, fresh_only=False)
-    ok &= report("DART 공시", sources.parse_dart(body) if body else None)
+    dart = sources.parse_dart(body) if body else None
+    if body and not dart and b"<channel>" in body:
+        # todayRSS 는 '오늘' 공시만 준다 — 주말·휴일과 이른 아침엔 정상인 빈 피드라 실패로 치지 않는다.
+        log.info("  DART 공시: 오늘 공시 없음 (주말·휴일·이른 아침이면 정상)")
+    else:
+        ok &= report("DART 공시", dart)
     for key, feed in WATCH_WIRE_FEEDS.items():
         body = fetcher.get(feed["url"], fresh_only=False)
         report(feed["name"], sources.parse_feed(body, source=key, official=True) if body else None)

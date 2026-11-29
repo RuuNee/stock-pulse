@@ -482,3 +482,25 @@ def test_routine_dart_of_target_is_not_judged(watcher, monkeypatch):
     watcher.on_item(_item("(유가)SK하이닉스 - 단일판매ㆍ공급계약체결", source="dart",
                           meta={"cls": "유가", "corp": "SK하이닉스", "report": "단일판매ㆍ공급계약체결"}))
     assert len(calls) == 1 and watcher.sender.posts[0]["text"].startswith("🔴 <b>호재</b>")
+
+
+def test_smoke_empty_dart_is_ok_but_unreachable_is_not(monkeypatch):
+    """todayRSS 는 주말·휴일엔 빈 채널이다(2026-11-29 일요일 실측: 200, item 0) — 실패가 아니다."""
+    from types import SimpleNamespace
+
+    empty = ('<?xml version="1.0"?><rss version="2.0"><channel><title>DART : 최근공시</title>'
+             '</channel></rss>').encode()
+
+    class FakeFetcher:
+        def __init__(self, dart):
+            self.dart = dart
+
+        def get(self, url, *, fresh_only=True):
+            return self.dart if url == config.WATCH_DART_RSS else NEWSROOM_RSS
+
+    quote = SimpleNamespace(price=1.0, session="closed", day_pct=0.0)
+    monkeypatch.setattr(prices, "fetch_kr", lambda f, codes: {c: quote for c in codes})
+    monkeypatch.setattr(prices, "fetch_us", lambda f, codes, known: {c: quote for c in codes})
+    assert runner.smoke(FakeFetcher(empty)) == 0
+    assert runner.smoke(FakeFetcher(DART_RSS)) == 0
+    assert runner.smoke(FakeFetcher(None)) == 1
