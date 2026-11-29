@@ -27,6 +27,8 @@ import threading
 import time
 import traceback
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime, timedelta, timezone
 
 from ..analyze import claude
@@ -42,6 +44,8 @@ from ..config import (
     WATCH_NEWSROOMS,
     WATCH_PRICE_IDLE_SEC,
     WATCH_PRICE_SEC,
+    WATCH_QUICK_MAX_SEC,
+    WATCH_QUICK_TIMEOUT_SEC,
     WATCH_SCREEN_BATCH,
     WATCH_SCREEN_MIN_IMPACT,
     WATCH_SCREEN_SEC,
@@ -141,6 +145,8 @@ class Watcher:
         self._hot_count = -1
         self.matcher = sources.Matcher([])
         self.rebuild_matcher()
+        # 즉시 판정 호출을 돌리는 곳 — 처리 스레드는 5초만 기다리고, 늦은 답은 큐("late")로 받는다.
+        self._judges = ThreadPoolExecutor(max_workers=3, thread_name_prefix="watch-judge")
 
     # ------------------------------------------------------------------ 공용
     def put(self, priority: int, kind: str, payload) -> None:
@@ -327,6 +333,8 @@ class Watcher:
             self.on_targets(*payload)
         elif kind == "rejudge":
             self.on_rejudge(payload)
+        elif kind == "late":
+            self.on_late(*payload)
 
     def on_item(self, item: dict) -> None:
         self.recent.append(item)
@@ -363,7 +371,13 @@ class Watcher:
         inc = self.state.incidents.get(key)
         if inc and inc.get("release") and _same_title(inc["release"]["title"], item["title"]):
             return
-        verdict = self.quick(target, [item], inc)
+        verdict, late = self.quick(target, [item], inc, late=("release", key, item))
+        if late:
+            # 판정이 5초를 넘겼다. 확실한 발표는 '판정 중'으로 먼저 보내고 답이 오면 고친다.
+            # 애매한 발표는 답을 보고 그때 알릴지 정한다(on_late).
+            if sources.strong_release(item):
+                self.deliver(target, item, None, inc, pending=True, rejudge=False)
+            return
         if verdict is None:
             if not sources.strong_release(item):
                 return
@@ -384,13 +398,14 @@ class Watcher:
             items.sort(key=lambda it: FEEDS.get(it.get("source"), {}).get("weight", 0.5),
                        reverse=True)
             inc = self.state.incidents.get(key)
-            verdict = self.quick(target, items[:6], inc)
+            verdict, _late = self.quick(target, items[:6], inc, late=("news", key, items[:6]))
             if not verdict or not verdict["important"] or not verdict["new_fact"]:
                 continue
             self.deliver(target, items[0], verdict, inc)
 
     def deliver(self, target: dict, item: dict, verdict: dict | None, inc: dict | None,
-                *, pending: bool = False) -> None:
+                *, pending: bool = False, rejudge: bool = True) -> None:
+        """`rejudge=False` 는 늦은 판정이 이미 오고 있을 때 — 같은 소식을 두 번 판정하지 않는다."""
         if inc and inc.get("move") and not inc.get("release"):
             # 급변 알림이 먼저 나갔다 — 원인을 붙이고 짧은 답글로 알린다.
             inc.update(release=_release(item), verdict=verdict, pending=pending,
@@ -402,7 +417,7 @@ class Watcher:
             return
         inc = self.open_incident(target, release=_release(item), verdict=verdict, pending=pending)
         self.post(inc)
-        if pending:
+        if pending and rejudge:
             self.put(PRIO_CONTROL, "rejudge", inc["key"])
 
     def on_move(self, move: prices.Move, quote: prices.Quote) -> None:
@@ -418,8 +433,10 @@ class Watcher:
             self.edit(inc)
             return
         cause = self.find_cause(target)
-        verdict = self.quick(target, [cause], None, move=data) if cause else None
-        inc = self.open_incident(target, move=data, release=_release(cause), verdict=verdict)
+        verdict, late = (self.quick(target, [cause], None, move=data, late=("move", move.key, cause))
+                         if cause else (None, False))
+        inc = self.open_incident(target, move=data, release=_release(cause), verdict=verdict,
+                                 pending=late)
         self.post(inc, sound=True)
 
     def find_cause(self, target: dict) -> dict | None:
@@ -471,14 +488,59 @@ class Watcher:
 
     # ------------------------------------------------------------------ 판정·발송
     def quick(self, target: dict, items: list[dict], inc: dict | None,
-              move: dict | None = None) -> dict | None:
+              move: dict | None = None, *, late: tuple | None = None) -> tuple[dict | None, bool]:
+        """즉시 판정 → (판정, 늦음).
+
+        `WATCH_QUICK_TIMEOUT_SEC` 안에 답이 오면 (판정, False). 넘기면 (None, True) 를 돌려주되
+        호출은 버리지 않는다 — 답이 오면 `late=(종류, 종목 키, 소식)` 와 함께 큐("late")에 넣어
+        on_late 가 마저 처리한다. Opus 는 2~8초라(11/29 실측) 끊고 다시 부르면 비용이 두 배다.
+        """
         if not self.budget.allow("quick"):
-            return None
+            return None, False
         started = time.monotonic()
-        verdict = judge.quick(self.quick_context(target, items, inc, move))
-        log.info(f"watch: 즉시 판정 {target.get('name')} → "
+        name = target.get("name")
+        future = self._judges.submit(judge.quick, self.quick_context(target, items, inc, move),
+                                     timeout=WATCH_QUICK_MAX_SEC)
+        try:
+            verdict = future.result(timeout=WATCH_QUICK_TIMEOUT_SEC)
+        except FutureTimeout:
+            if late is None:
+                return None, False
+            log.info(f"watch: 즉시 판정 {name} — {WATCH_QUICK_TIMEOUT_SEC}초 넘어 답을 기다립니다")
+            future.add_done_callback(
+                lambda f: self.put(PRIO_CONTROL, "late", (*late, f, started)))
+            return None, True
+        except Exception as exc:              # judge.quick 은 실패를 None 으로 주지만 혹시 몰라
+            log.warn(f"watch: 즉시 판정 오류: {exc}")
+            verdict = None
+        log.info(f"watch: 즉시 판정 {name} → "
                  f"{verdict['direction'] if verdict else '실패'} ({time.monotonic() - started:.1f}초)")
-        return verdict
+        return verdict, False
+
+    def on_late(self, what: str, key: str, extra, future, started: float) -> None:
+        """5초를 넘겨 온 즉시 판정. what: release(대상 발표) · news(대상 기사 묶음) · move(급변 원인)."""
+        try:
+            verdict = future.result(timeout=0)
+        except Exception:
+            verdict = None
+        log.info(f"watch: 늦은 판정 {key} → {verdict['direction'] if verdict else '실패'} "
+                 f"({time.monotonic() - started:.1f}초)")
+        inc = self.state.incidents.get(key)
+        item = extra[0] if what == "news" else extra
+        if inc and inc.get("pending") and inc.get("release") and item \
+                and _same_title(inc["release"]["title"], item.get("title", "")):
+            # '판정 중'으로 먼저 나간 알림 — 판정을 채운다(실패면 한 번 더 부른다).
+            if verdict:
+                inc.update(verdict=verdict, pending=False, updatedAt=iso(_now()))
+                self.edit(inc)
+            else:
+                self.put(PRIO_CONTROL, "rejudge", key)
+            return
+        if what == "move" or not verdict or not verdict["important"] or not verdict["new_fact"]:
+            return
+        target = self.target(key)
+        if target:
+            self.deliver(target, item, verdict, inc)
 
     def quick_context(self, target: dict, items: list[dict], inc: dict | None,
                       move: dict | None) -> str:
@@ -617,6 +679,7 @@ class Watcher:
             threading.Thread(target=self._loop, args=(name, fn, every),
                              name=f"watch-{name}", daemon=True).start()
         self.process_forever()
+        self._judges.shutdown(wait=False, cancel_futures=True)
         self.state.save()
         log.info(f"속보 감시 끝 · {claude.stats()}")
         return 0
@@ -632,7 +695,6 @@ def smoke(fetcher: Fetcher | None = None) -> int:
     ok = True
 
     def report(name: str, items: list[dict] | None):
-        nonlocal ok
         if not items:
             log.warn(f"  ✗ {name}: 못 읽음")
             return False

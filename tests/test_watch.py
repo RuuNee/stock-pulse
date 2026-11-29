@@ -504,3 +504,63 @@ def test_smoke_empty_dart_is_ok_but_unreachable_is_not(monkeypatch):
     assert runner.smoke(FakeFetcher(empty)) == 0
     assert runner.smoke(FakeFetcher(DART_RSS)) == 0
     assert runner.smoke(FakeFetcher(None)) == 1
+
+
+def _drain(watcher, wait=2.0):
+    """큐에 쌓인 늦은 판정("late")을 처리하고, 나머지 종류를 돌려준다."""
+    import time as _time
+    deadline = _time.monotonic() + wait
+    kinds = []
+    while _time.monotonic() < deadline:
+        try:
+            _, _, kind, payload = watcher.queue.get(timeout=0.05)
+        except Exception:
+            if "late" in kinds:
+                break
+            continue
+        kinds.append(kind)
+        if kind == "late":
+            watcher.handle(kind, payload)
+    return kinds
+
+
+def _slow_quick(result, calls, delay=0.3):
+    import time as _time
+
+    def quick(ctx, **kw):
+        calls.append(kw.get("timeout"))
+        _time.sleep(delay)
+        return dict(result) if result else None
+    return quick
+
+
+def test_late_verdict_fills_pending_alert_without_second_call(watcher, monkeypatch):
+    """Opus 는 2~8초(11/29 실측) — 5초를 넘기면 '판정 중'으로 먼저 보내고, 같은 호출의 답으로 고친다."""
+    calls = []
+    monkeypatch.setattr(runner, "WATCH_QUICK_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(judge, "quick", _slow_quick(VERDICT, calls))
+    watcher.on_item(_item("NVIDIA Board Reinstates Jensen Huang as CEO"))
+    assert watcher.sender.posts[0]["text"].startswith("⏳ <b>판정 중</b>")
+    kinds = _drain(watcher)
+    assert "rejudge" not in kinds and kinds.count("late") == 1
+    assert calls == [config.WATCH_QUICK_MAX_SEC]           # 한 번만 불렀다
+    assert watcher.sender.edits and watcher.sender.edits[-1]["text"].startswith("🔴 <b>호재</b>")
+
+
+def test_late_verdict_decides_weak_release_and_news(watcher, monkeypatch):
+    calls = []
+    monkeypatch.setattr(runner, "WATCH_QUICK_TIMEOUT_SEC", 0.05)
+    monkeypatch.setattr(judge, "quick", _slow_quick(VERDICT, calls))
+    # 애매한 발표: 먼저 보내지 않고, 답이 '알릴 만함'이면 그때 보낸다
+    watcher.on_item(_item("NVIDIA and Partners Unveil New AI Factory Blueprint"))
+    assert watcher.sender.posts == []
+    _drain(watcher)
+    assert len(watcher.sender.posts) == 1 and watcher.sender.posts[0]["text"].startswith("🔴 <b>호재</b>")
+
+    # 대상 기사 묶음도 같다 — 늦은 답이 '알릴 만하지 않음'이면 버린다
+    monkeypatch.setattr(judge, "quick", _slow_quick({**VERDICT, "important": False}, calls))
+    watcher.target_news[sources.key_of(HYNIX)] = [
+        _item("SK하이닉스, 새 공장 착공", source="hankyung_finance", official=False)]
+    watcher.flush_target_news()
+    _drain(watcher)
+    assert len(watcher.sender.posts) == 1

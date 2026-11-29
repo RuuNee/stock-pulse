@@ -883,11 +883,14 @@ WATCH_TARGET_MAX = 30
 WATCH_TARGET_TIMES_KST = ("07:20", "15:40", "21:30")   # 국장 전 · 국장 뒤 · 미장 전
 WATCH_HOT_HOURS = 24           # 대상 밖 종목에서 알림이 나면 이만큼 대상에 넣는다
 
-# Claude — 즉시 판정은 속도가 전부라 Haiku, 대상 선정·최종 확인은 Opus.
-WATCH_QUICK_MODEL = os.getenv("WATCH_QUICK_MODEL", "claude-haiku-5-5")
+# Claude — 즉시 판정·대상 선정·최종 확인은 Opus, 대상 밖 기사 1차 선별(1분마다 수십 건)만 Haiku.
+# 즉시 판정을 Opus 로 바꾼 근거(2026-11-29 서버 실측, 견본 5건): Opus 2.3~7.7초·건당 $0.007,
+# Haiku 1.6~5.7초·건당 $0.0002. 방향은 대체로 같았고 강도는 Opus 가 더 분명했다(사용자: "Haiku 는 구리다").
+WATCH_QUICK_MODEL = os.getenv("WATCH_QUICK_MODEL", "claude-opus-5-5")
 WATCH_SCREEN_MODEL = os.getenv("WATCH_SCREEN_MODEL", "claude-haiku-5-5")
 WATCH_DEEP_MODEL = os.getenv("WATCH_DEEP_MODEL", "claude-opus-5-5")
-WATCH_QUICK_TIMEOUT_SEC = 5    # 넘으면 판정 없이 먼저 보내고 메시지를 나중에 고친다
+WATCH_QUICK_TIMEOUT_SEC = 5    # 넘으면 판정 없이 먼저 보내고, 같은 호출의 답이 오면 메시지를 고친다
+WATCH_QUICK_MAX_SEC = 30       # 그 호출을 기다리는 한도(넘으면 실패로 보고 다시 판정)
 WATCH_SCREEN_SEC = 60          # 새 기사 1차 선별을 모아서 부르는 간격
 WATCH_SCREEN_BATCH = 40
 WATCH_SCREEN_MIN_IMPACT = 4    # 0~5. 이 이상만 Opus 확인으로
