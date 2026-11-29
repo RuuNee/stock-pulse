@@ -32,6 +32,9 @@ install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$STATE_DIR" "$STATE_DIR/watch" 
 if [ ! -d "$APP_DIR/.git" ]; then
   git clone -q --depth 1 --filter=blob:none --sparse "$REPO" "$APP_DIR"
 fi
+# cone 모드를 따로 켠다 — git 2.37 전(우분투 22.04 의 2.34)은 기본이 패턴 모드라 루트 파일
+# (requirements-watch.txt)이 빠진다. init --cone 은 새 git 에서도 그대로 동작한다.
+git -C "$APP_DIR" sparse-checkout init --cone
 git -C "$APP_DIR" sparse-checkout set pipeline deploy
 git -C "$APP_DIR" fetch -q --depth 1 origin main
 git -C "$APP_DIR" reset -q --hard FETCH_HEAD
