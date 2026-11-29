@@ -21,7 +21,11 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 ReadWritePaths=/var/lib/stock-pulse
-MemoryMax=700M
+# 다른 서비스와 같이 쓰는 1GB 서버(family-remote) — 평소 100MB 안팎이라 넉넉히 두되,
+# 새거나 몰려도 옆 서비스를 밀어내지 않게 상한을 걸고 CPU 는 양보한다.
+MemoryHigh=250M
+MemoryMax=350M
+CPUWeight=50
 
 [Install]
 WantedBy=multi-user.target

@@ -55,10 +55,13 @@ install -m 644 "$APP_DIR/deploy/watch/stock-pulse-watch-update.service" /etc/sys
 install -m 644 "$APP_DIR/deploy/watch/stock-pulse-watch-update.timer" /etc/systemd/system/
 install -m 755 "$APP_DIR/deploy/watch/update.sh" /usr/local/sbin/stock-pulse-watch-update
 
-# 로그가 무료 서버의 작은 디스크를 채우지 않게
-mkdir -p /etc/systemd/journald.conf.d
-printf '[Journal]\nSystemMaxUse=200M\n' > /etc/systemd/journald.conf.d/stock-pulse.conf
-systemctl restart systemd-journald
+# journald 는 건드리지 않는다 — 다른 서비스와 같이 쓰는 서버(지금은 family-remote 서버)의 로그까지
+# 지우게 된다. 기본값(디스크의 10%, 최대 4GB)이면 오라클 부트 볼륨(47GB)이 찰 일은 없다.
+# 예전 설치가 남긴 전역 설정은 걷어 낸다.
+if [ -f /etc/systemd/journald.conf.d/stock-pulse.conf ]; then
+  rm -f /etc/systemd/journald.conf.d/stock-pulse.conf
+  systemctl restart systemd-journald
+fi
 
 systemctl daemon-reload
 systemctl enable --now stock-pulse-watch-update.timer
