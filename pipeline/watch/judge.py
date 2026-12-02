@@ -71,8 +71,10 @@ _QUICK_SYSTEM = """너는 한국 개인 투자자에게 주식 속보를 알리�
 
 - direction: 주가에 좋으면 "호재", 나쁘면 "악재", 영향이 작거나 좋고 나쁨이 섞이면 "중립".
 - strength: 3 = 주가가 크게(대략 ±5% 이상) 움직일 만함, 2 = 눈에 띄게(±2~5%), 1 = 작음.
-- important: 투자자가 지금 알아야 할 새 소식이면 true. 홍보·행사·캠페인·일상 공시·시황 요약·\
-전망 칼럼이면 false.
+- important: 이 회사 주가를 지금 눈에 띄게(±2% 이상) 움직일 새 사실(공식 발표·공시·확정 보도)이면 \
+true. 다음은 false: 홍보·제휴·고객사 사례 같은 일상 보도자료, 행사·캠페인, 일상 공시, 시황 요약, \
+전망·분석 칼럼, 정치인·관료·애널리스트의 발언·비판, 청문회·재판 진행 중계, 업계 일반 소식, 이미 크게 \
+움직인 주가를 뒤늦게 설명하는 기사. 알림은 하루 몇 건이어야 정상이다 — 애매하면 false.
 - new_fact: "이미 알린 내용"과 다른 새 사실이면 true, 같은 사실을 다시 전하는 기사면 false. \
 이미 알린 내용이 없으면 true.
 - title_ko: 소식 제목을 자연스러운 한국어 한 줄로. 이미 한국어면 다듬기만 한다.
@@ -96,7 +98,9 @@ _CONFIRM_SYSTEM = """너는 주식 속보 알림의 마지막 확인 담당이�
 보고 한국 개인 투자자에게 지금 알림을 보낼지 정해 JSON 으로 답한다.
 
 send 는 이럴 때만 true: (1) 공식 발표·공시나 믿을 만한 매체의 확정 보도로 확인된 새 사실이고 \
-(2) 관련 종목이나 시장이 크게 움직일 만하다. 루머·추측·의견·지난 일 재탕·이미 알린 소식은 false.
+(2) 관련 종목이 ±5% 넘게 또는 시장 전체가 크게 움직일 만하다. 루머·추측·의견·지난 일 재탕·이미 알린 \
+소식, 정치인·관료 발언, 청문회 중계, 시황·지표 해설, 주가가 이미 크게 움직인 뒤에 그 움직임을 설명하는 \
+기사("주가 58% 폭락" 류 특징주 기사)는 false. 하루 한두 건이 정상이다 — 애매하면 false.
 - direction: 주 종목 기준 호재/악재/중립. strength: 3 = 크게(±5% 이상), 2 = 눈에 띄게, 1 = 작게.
 - title_ko: 한국어 제목 한 줄. line: 왜 호재·악재인지 한 문장(50자 안팎), 근거 위주.
 - companies: 주로 영향받는 상장사, 첫 번째가 주 종목. code 는 미장 티커·국장 6자리, 모르면 빈 문자열.
@@ -139,7 +143,7 @@ class Budget:
     def allow(self, kind: str) -> bool:
         if not claude.available():
             return False
-        cap = WATCH_DAILY_BUDGET_USD * (1.5 if kind == "quick" else 1.0)
+        cap = WATCH_DAILY_BUDGET_USD * (1.5 if kind in ("quick", "targets") else 1.0)
         if self.spent() >= cap:
             return False
         if kind == "confirm" and self.state.budget.get("confirms", 0) >= WATCH_CONFIRM_MAX_PER_DAY:

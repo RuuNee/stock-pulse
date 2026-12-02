@@ -135,7 +135,7 @@ def test_us_code_resolution_remembers_naver_code():
 
 
 def test_move_detector_windows_extend_and_reverse():
-    d = prices.MoveDetector(one=2.0, five=3.5, step=3.0, hold_min=60)
+    d = prices.MoveDetector(one=2.0, five=3.5, step=3.0, hold_min=60, quiet_min=0, offhours=1.0)
     t = 1000.0
     assert d.update("US:NVDA", 136.0, t, "pre") is None          # 기록이 짧으면 판정하지 않는다
     assert d.update("US:NVDA", 136.1, t + 30, "pre") is None
@@ -149,12 +149,31 @@ def test_move_detector_windows_extend_and_reverse():
 
 
 def test_move_detector_resets_on_session_change():
-    d = prices.MoveDetector(one=2.0, five=3.5)
+    d = prices.MoveDetector(one=2.0, five=3.5, quiet_min=0)
     d.update("US:NVDA", 159.0, 0, "pre")
     d.update("US:NVDA", 159.0, 61, "pre")
     # 정규장 시가 갭은 급변이 아니다 — 세션이 바뀌면 기록을 비운다
     assert d.update("US:NVDA", 167.0, 62, "regular") is None
     assert d.update("US:NVDA", 167.0, 63, "closed") is None
+
+
+def test_move_detector_quiet_open_and_offhours():
+    """12/2 노이즈 정리 — 세션 시작 10분은 보지 않고, 프리·애프터는 기준 1.5배."""
+    d = prices.MoveDetector(one=3.0, five=5.0, quiet_min=10, offhours=1.5)
+    d.update("KR:178320", 10000, 0, "regular")
+    d.update("KR:178320", 10000, 30, "regular")
+    assert d.update("KR:178320", 10600, 70, "regular") is None    # 09:01 +6% — 시가 흔들림
+    for t in range(100, 600, 30):
+        d.update("KR:178320", 10600, t, "regular")
+    mv = d.update("KR:178320", 10950, 610, "regular")              # 10분 뒤 1분 +3.3%
+    assert mv and mv.kind == "new" and 1 <= mv.ratio < 2
+    # 프리마켓은 1분 4.5%부터 — +4% 는 넘어가고 11/23 엔비디아(+10%)는 잡는다
+    d.update("US:NVDA", 136.0, 0, "pre")
+    for t in range(30, 660, 30):
+        d.update("US:NVDA", 136.0, t, "pre")
+    assert d.update("US:NVDA", 141.4, 690, "pre") is None
+    big = d.update("US:NVDA", 149.56, 700, "pre")
+    assert big and big.ratio >= 2
 
 
 # --------------------------------------------------------------------------
@@ -258,6 +277,7 @@ class FakeSender:
     def __init__(self):
         self.posts: list[dict] = []
         self.edits: list[dict] = []
+        self.replies: list[tuple] = []
         self._ids = itertools.count(1)
 
     def post(self, text, *, silent=False, reply_to=None):
@@ -267,6 +287,9 @@ class FakeSender:
     def edit(self, ids, text):
         self.edits.append({"ids": ids, "text": text})
         return True
+
+    def reply(self, chat_id, text):
+        self.replies.append((chat_id, text))
 
 
 @pytest.fixture
@@ -564,3 +587,127 @@ def test_late_verdict_decides_weak_release_and_news(watcher, monkeypatch):
     watcher.flush_target_news()
     _drain(watcher)
     assert len(watcher.sender.posts) == 1
+
+
+# --------------------------------------------------------------------------
+# 노이즈 정리 (2026-12-02) — 중요한 것만 알린다
+# --------------------------------------------------------------------------
+
+
+def test_only_strong_enough_verdicts_are_sent(watcher, monkeypatch):
+    """11/30~12/2 알림 123건 중 중립 14건 — 중립·약은 안 보내고, 중은 무음, 강만 알림음."""
+    verdicts = iter([{**VERDICT, "direction": "중립", "strength": 2},
+                     {**VERDICT, "strength": 1},
+                     {**VERDICT, "strength": 2, "title_ko": "엔비디아, 새 AI 공장 계획 발표"},
+                     {**VERDICT, "direction": "악재", "title_ko": "미 법무부, 엔비디아에 소환장 발부"}])
+    monkeypatch.setattr(judge, "quick", lambda ctx, **kw: dict(next(verdicts)))
+    for title in ("NVIDIA board reshuffle", "NVIDIA opens office", "NVIDIA AI factory plan",
+                  "DOJ subpoenas NVIDIA"):
+        watcher.on_item(_item(title))
+    assert [p["silent"] for p in watcher.sender.posts] == [True, False]
+    assert watcher.state.alerts[-1]["strength"] == 3
+
+
+def test_same_story_is_not_sent_twice(watcher, monkeypatch):
+    """11/30 캔델 '주가 58% 폭락'이 매체만 바꿔 세 번 왔다."""
+    titles = iter(["캔델 테라퓨틱스, 전립선암 신약 허가신청에 FDA 우려 제기…주가 58% 폭락",
+                   "캔델 테라퓨틱스, 전립선암 허가신청 FDA 우려에 주가 58% 폭락",
+                   "캔델 테라퓨틱스, 내년 1분기 신약 허가 재신청 계획"])
+    monkeypatch.setattr(judge, "quick", lambda ctx, **kw: {**VERDICT, "direction": "악재",
+                                                           "title_ko": next(titles)})
+    for i in range(3):
+        watcher.target_news[sources.key_of(NVDA)] = [
+            _item(f"Candel story {i}", source="wsj_markets", official=False)]
+        watcher.flush_target_news()
+        watcher.state.incidents.clear()            # 60분 묶음이 끝난 뒤라고 치고
+    assert len(watcher.sender.posts) == 2 and "재신청" in watcher.sender.posts[-1]["text"]
+    assert runner.similar("엔비디아, 이사회 대폭 개편 검토 중: 보도",
+                          "엔비디아, 지배구조 논란 속 대대적 이사회 개편 검토 (세마포 보도)")
+    assert not runner.similar("러트닉, 엔비디아 칩 수출통제 관련 상원 증언 거부…상원의원 밝혀",
+                              "공화당 상원의원 \"러트닉, 엔비디아 관련 증언 거부 시 소환장 발부\"")
+
+
+def test_move_flipflop_edits_and_cooldown(watcher, monkeypatch):
+    """12/1 서진시스템: 10분 동안 급등↔급락 6건 → 한 건 + 같은 메시지 고치기."""
+    quote = prices.Quote("KR", "000660", 1000.0, 3.0, "regular", "KRW")
+    key = "KR:000660"
+    watcher.on_move(prices.Move(key, "up", 3.2, "1분", 1000.0, "regular", "new", 1.07), quote)
+    watcher.on_move(prices.Move(key, "down", -3.1, "1분", 969.0, "regular", "reverse", 1.03), quote)
+    assert len(watcher.sender.posts) == 1 and watcher.sender.edits[-1]["text"].startswith("🔻")
+    # 묶음이 닫힌 뒤(60분) 이어지는 움직임은 버리고, 3시간 안의 새 급변도 쉰다
+    watcher.state.incidents.clear()
+    watcher.on_move(prices.Move(key, "up", 3.4, "1분", 1003.0, "regular", "extend", 1.1), quote)
+    watcher.on_move(prices.Move(key, "up", 3.4, "1분", 1003.0, "regular", "new", 1.1), quote)
+    assert len(watcher.sender.posts) == 1
+    # 기준 두 배가 넘으면 쉬는 중이어도 알린다
+    watcher.on_move(prices.Move(key, "up", 7.0, "1분", 1070.0, "regular", "new", 2.3), quote)
+    assert len(watcher.sender.posts) == 2 and not watcher.sender.posts[-1]["silent"]
+
+
+def test_move_with_unrelated_cause_stays_unexplained(watcher, monkeypatch):
+    monkeypatch.setattr(judge, "quick", lambda ctx, **kw: {**VERDICT, "direction": "중립",
+                                                           "important": False})
+    watcher.recent.append(_item("Nvidia shares in focus ahead of hearing", source="wsj_markets",
+                                official=False))
+    watcher.on_move(prices.Move("US:NVDA", "up", 4.0, "1분", 150.0, "regular", "new", 1.3),
+                    prices.Quote("US", "NVDA", 150.0, 4.0, "regular", "USD"))
+    text = watcher.sender.posts[-1]["text"]
+    assert text.startswith("🔺 <b>급등</b> · 원인 확인 중") and "hearing" not in text
+
+
+def test_outside_target_needs_strength_three(watcher, monkeypatch):
+    comps = [{"market": "US", "code": "CADL", "name": "Candel Therapeutics"}]
+    item = _item("Candel shares plunge 58% after FDA concerns", source="wsj_markets", official=False)
+    watcher.on_alert(item, {**VERDICT, "direction": "악재", "strength": 2, "send": True,
+                            "companies": comps})
+    assert watcher.sender.posts == []
+    assert "CADL" not in {t["code"] for t in watcher.state.active_targets()}
+    watcher.on_alert(item, {**VERDICT, "direction": "악재", "send": True, "companies": comps})
+    assert len(watcher.sender.posts) == 1
+
+
+def test_targets_are_not_pushed_but_answer_watch_command(watcher, monkeypatch):
+    """대상 목록이 하루 세 번 와서 시끄러웠다 — 이제 /watch 로만 본다."""
+    watcher.on_targets([NVDA, HYNIX], False)
+    assert watcher.sender.posts == []
+    watcher.state.add_hot({"market": "US", "code": "PCVX", "name": "Vaxcyte"}, 24, NOW)
+    watcher.on_command("1", "watch")
+    chat, text = watcher.sender.replies[-1]
+    assert chat == "1" and "속보 감시 대상 2개" in text and "AI 선정" in text
+    assert "엔비디아" in text and "SK하이닉스" in text and "Vaxcyte" in text and "다음 선정" in text
+    watcher.on_command("1", "help")
+    assert "/watch" in watcher.sender.replies[-1][1]
+    for text, want in [("/watch", "watch"), ("/watch@bo200127_bot", "watch"), ("감시", "watch"),
+                       ("감시 대상", "watch"), ("/start", "help"), ("안녕", None), ("", None)]:
+        assert runner.parse_command(text) == want, text
+
+
+def test_command_polling_filters_chats_and_old_messages(watcher, monkeypatch):
+    import time as _time
+    from pipeline.notify import telegram
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "111")
+    monkeypatch.delenv("WATCH_TELEGRAM_CHAT_ID", raising=False)
+    now = int(_time.time())
+    got = [{"update_id": 5, "message": {"chat": {"id": 111}, "date": now, "text": "/watch"}},
+           {"update_id": 6, "message": {"chat": {"id": 999}, "date": now, "text": "/watch"}},
+           {"update_id": 7, "message": {"chat": {"id": 111}, "date": now - 3600, "text": "감시"}},
+           {"update_id": 8, "message": {"chat": {"id": 111}, "date": now, "text": "고마워"}}]
+    seen = []
+    monkeypatch.setattr(telegram, "updates", lambda offset, **kw: seen.append(offset) or got)
+    assert watcher.poll_commands() == 0
+    assert watcher._update_offset == 9 and seen == [None]
+    _, _, kind, payload = watcher.queue.get_nowait()
+    assert (kind, payload) == ("command", ("111", "watch")) and watcher.queue.empty()
+    monkeypatch.setattr(telegram, "updates", lambda offset, **kw: "conflict")
+    assert watcher.poll_commands() == 60
+
+
+def test_target_selection_keeps_going_past_base_budget(tmp_path, monkeypatch):
+    """12/2 미장 밤사이에 $0.8 을 다 써서 15:40·21:30 대상이 규칙 선정으로 떨어졌다."""
+    s = State(tmp_path / "s.json")
+    monkeypatch.setattr(runner.claude, "available", lambda model=None: True)
+    spent = {"v": config.WATCH_DAILY_BUDGET_USD}
+    monkeypatch.setattr(judge.claude, "total_cost", lambda: spent["v"])
+    b = judge.Budget(s)
+    spent["v"] += config.WATCH_DAILY_BUDGET_USD
+    assert b.allow("targets") and not b.allow("screen")

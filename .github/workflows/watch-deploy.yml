@@ -60,8 +60,8 @@ jobs:
             echo "TELEGRAM_BOT_TOKEN=$TELEGRAM_BOT_TOKEN"
             echo "TELEGRAM_CHAT_ID=$(one_line "$TELEGRAM_CHAT_ID")"
             echo "WATCH_TELEGRAM_CHAT_ID=$(one_line "$WATCH_TELEGRAM_CHAT_ID")"
-          # 감시 대상 선정 시각을 지우고 띄운다 — 키가 바뀌었으니 AI 가 바로 다시 고르고, 그 텔레그램
-          # 메시지("👀 속보 감시 대상 · AI 선정")가 배포 확인이 된다.
+          # 감시 대상 선정 시각을 지우고 띄운다 — 키가 바뀌었으니 AI 가 바로 다시 고른다. 목록은 텔레그램으로
+          # 오지 않으니(2026-12-02) 봇에게 /watch 를 보내 "👀 속보 감시 대상 N개 · AI 선정" 답으로 확인한다.
           } | ssh watch 'sudo tee /etc/stock-pulse-watch.env >/dev/null &&
                          sudo chown root:stockpulse /etc/stock-pulse-watch.env &&
                          sudo chmod 640 /etc/stock-pulse-watch.env &&

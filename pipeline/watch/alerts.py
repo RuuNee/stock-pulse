@@ -120,9 +120,15 @@ def render(inc: dict) -> str:
     return "\n".join(lines)
 
 
-def render_targets(targets: list[dict], when: str, *, auto: bool = False) -> str:
-    lines = [f"👀 <b>속보 감시 대상</b> · {_e(when)} {'자동 선정' if auto else 'AI 선정'}"]
-    for market, flag in (("US", "🇺🇸"), ("KR", "🇰🇷")):
+def render_targets(targets: list[dict], when: str, *, auto: bool = False,
+                   hot: list[dict] | None = None, next_at: str = "") -> str:
+    """`/watch` 명령의 답 — 지금 감시 대상. 예전엔 고를 때마다 보냈다(12/2 중단)."""
+    if not targets and not hot:
+        return "👀 아직 감시 대상이 없습니다 — 곧 고릅니다."
+    how = "규칙 선정(AI 를 못 써서 뉴스 언급·급등락으로)" if auto else "AI 선정"
+    lines = [f"👀 <b>속보 감시 대상 {len(targets)}개</b> · {_e(when)} {how}"]
+    flags = (("US", "🇺🇸"), ("KR", "🇰🇷"))
+    for market, flag in flags:
         rows = [t for t in targets if t["market"] == market]
         if not rows:
             continue
@@ -130,6 +136,15 @@ def render_targets(targets: list[dict], when: str, *, auto: bool = False) -> str
         for t in rows:
             reason = f" — {_e(t['reason'])}" if t.get("reason") else ""
             lines.append(f"{flag} <b>{_e(t.get('name') or t['code'])}</b> {_e(t['code'])}{reason}")
-    lines.append("")
-    lines.append("공시·보도자료는 몇 초, 시세 급변은 5초 간격으로 봅니다. 알림 첫 줄이 호재·악재입니다.")
+    if hot:
+        lines.append("")
+        lines.append("➕ 대상 밖 속보로 24시간 추가")
+        for t in hot:
+            flag = dict(flags).get(t.get("market"), "🌐")
+            until = parse_iso(t.get("until"))
+            tail = f" — {until.astimezone(KST):%m/%d %H:%M}까지" if until else ""
+            lines.append(f"{flag} <b>{_e(t.get('name') or t['code'])}</b> {_e(t['code'])}{tail}")
+    if next_at:
+        lines.append("")
+        lines.append(f"다음 선정 {_e(next_at)}")
     return "\n".join(lines)

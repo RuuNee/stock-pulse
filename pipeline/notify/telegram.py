@@ -354,6 +354,45 @@ def _hint(code: int, body: str) -> str | None:
     return None
 
 
+def updates(offset: int | None, *, timeout: int = 25, token: str | None = None):
+    """봇이 받은 새 메시지(롱 폴링) — 속보 감시 서버의 명령용.
+
+    목록, 다른 곳이 같은 봇으로 받고 있으면 "conflict"(HTTP 409), 그 밖의 실패는 None.
+    """
+    import json
+    token = token or telegram_token()
+    if not token:
+        return None
+    query = {"timeout": timeout, "allowed_updates": json.dumps(["message"])}
+    if offset is not None:
+        query["offset"] = offset
+    url = _API.format(token=token, method="getUpdates") + "?" + urllib.parse.urlencode(query)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout + 15) as resp:
+            body = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        if exc.code == 409:
+            return "conflict"
+        log.warn(f"telegram getUpdates HTTP {exc.code}")
+        return None
+    except Exception as exc:
+        log.warn(f"telegram getUpdates error: {exc}")
+        return None
+    if not body.get("ok"):
+        return None
+    return body.get("result") or []
+
+
+def set_commands(commands: list[tuple[str, str]], *, token: str | None = None) -> bool:
+    """텔레그램 입력창 메뉴에 명령을 띄운다."""
+    token = token or telegram_token()
+    if not token:
+        return False
+    result = _call(token, "setMyCommands", {"commands": [
+        {"command": name, "description": desc} for name, desc in commands]})
+    return result is not None
+
+
 def whoami(token: str | None = None) -> None:
     """Print chat IDs that have messaged the bot (setup helper)."""
     token = token or telegram_token()
@@ -367,6 +406,9 @@ def whoami(token: str | None = None) -> None:
             data = json.loads(resp.read())
     except Exception as exc:
         log.err(f"getUpdates failed: {exc}")
+        if "409" in str(exc):
+            log.warn("속보 감시 서버가 같은 봇으로 명령을 받고 있습니다 — 봇에게 /watch 를 보낸 뒤 서버 로그"
+                     "(journalctl -u stock-pulse-watch)의 '등록 안 된 대화 chat_id=' 줄을 보세요.")
         return
 
     seen = {}
@@ -377,6 +419,8 @@ def whoami(token: str | None = None) -> None:
             seen[chat["id"]] = chat.get("title") or chat.get("username") or chat.get("first_name")
     if not seen:
         log.warn("대화가 없습니다. 봇에게 아무 메시지나 먼저 보내세요.")
+        log.warn("속보 감시 서버가 돌고 있으면 서버가 메시지를 먼저 가져갑니다 — 봇에게 /watch 를 보낸 뒤 "
+                 "서버 로그(journalctl -u stock-pulse-watch)의 '등록 안 된 대화 chat_id=' 줄을 보세요.")
         return
     log.ok("찾은 chat_id:")
     for cid, name in seen.items():

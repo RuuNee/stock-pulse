@@ -43,9 +43,9 @@ printf 'ANTHROPIC_API_KEY=%s\nTELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nWATCH_
      sudo systemctl start stock-pulse-watch &&
      sleep 10 &&
      sudo journalctl -u stock-pulse-watch -n 40 --no-pager -o cat | grep -E "Claude:|감시 대상|telegram|Error|오류" | tail -n 6'
-# 감시 대상 선정 시각을 지워 두면 다시 뜨자마자 AI 가 대상을 새로 고르고 텔레그램으로 알린다(확인용).
+# 감시 대상 선정 시각을 지워 두면 다시 뜨자마자 AI 가 대상을 새로 고른다(목록은 봇에게 /watch 로 본다).
 unset ANTHROPIC TG_TOKEN
 
 echo
 echo "끝. 위에 'Claude: 켜짐'과 '텔레그램 수신자 N명'(N은 1 이상)이 보이면 성공입니다."
-echo "1~2분 안에 텔레그램으로 무음 '👀 속보 감시 대상 · AI 선정' 메시지가 옵니다."
+echo "1~2분 뒤 텔레그램에서 봇에게 /watch 를 보내면 '👀 속보 감시 대상 N개 · AI 선정' 답이 옵니다."

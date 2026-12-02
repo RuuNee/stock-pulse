@@ -19,6 +19,8 @@ from ..config import (
     WATCH_INCIDENT_MIN,
     WATCH_MOVE_1M_PCT,
     WATCH_MOVE_5M_PCT,
+    WATCH_MOVE_OFFHOURS_X,
+    WATCH_MOVE_OPEN_QUIET_MIN,
     WATCH_MOVE_STEP_PCT,
     WATCH_QUOTE_KR_URL,
     WATCH_QUOTE_US_URL,
@@ -137,22 +139,31 @@ class Move:
     price: float
     session: str
     kind: str          # "new" 새 알림 | "extend" 같은 방향으로 더 감 | "reverse" 반대로 꺾임
+    ratio: float = 1.0 # 기준 대비 배수 — 2 이상이면 쉬는 중이어도 알린다(runner)
 
 
 class MoveDetector:
     """1분·5분 창에서 기준을 넘는 변화를 잡는다.
 
     * 세션이 바뀌면(프리 → 정규장) 기록을 비운다 — 시가 갭을 급변으로 잘못 잡지 않게.
+    * 세션이 열리고 `quiet` 분 동안은 판정하지 않는다 — 시작 몇 분은 원래 크게 흔들린다
+      (11/30~12/2 급변 알림 68건 중 41건이 세션 시작 10분 안 — 국장 08:00·09:00, 미장 04:00·09:30 ET).
+    * 프리·애프터는 거래가 얇아 기준에 `offhours` 를 곱한다.
     * 알린 뒤 `hold` 분 동안은 같은 방향 변화를 새 알림으로 내지 않는다. 알린 값에서
-      `step`%p 더 가면 "extend"(메시지 고치기), 반대 방향 급변이면 "reverse"(새 알림).
+      `step`%p 더 가면 "extend", 반대 방향 급변이면 "reverse" — 둘 다 같은 메시지를 고칠 뿐이다(runner).
     """
 
     def __init__(self, one: float = WATCH_MOVE_1M_PCT, five: float = WATCH_MOVE_5M_PCT,
-                 step: float = WATCH_MOVE_STEP_PCT, hold_min: float = WATCH_INCIDENT_MIN):
+                 step: float = WATCH_MOVE_STEP_PCT, hold_min: float = WATCH_INCIDENT_MIN,
+                 quiet_min: float = WATCH_MOVE_OPEN_QUIET_MIN,
+                 offhours: float = WATCH_MOVE_OFFHOURS_X):
         self.one, self.five, self.step = one, five, step
         self.hold = hold_min * 60
+        self.quiet = quiet_min * 60
+        self.offhours = offhours
         self._hist: dict[str, deque] = {}
         self._sessions: dict[str, str] = {}
+        self._started: dict[str, float] = {}
         self._last: dict[str, tuple[float, float, str]] = {}   # key → (알린 시각, 가격, 방향)
 
     def update(self, key: str, price: float | None, now: float, session: str) -> Move | None:
@@ -160,24 +171,28 @@ class MoveDetector:
             return None
         if self._sessions.get(key) != session:
             self._sessions[key] = session
+            self._started[key] = now
             self._hist[key] = deque()
         hist = self._hist.setdefault(key, deque())
         hist.append((now, price))
         while hist and now - hist[0][0] > 330:
             hist.popleft()
+        if now - self._started.get(key, now) < self.quiet:
+            return None
 
+        scale = self.offhours if session in ("pre", "after") else 1.0
         best: tuple[float, str, float] | None = None     # (기준 대비 배수, 창, 변화율)
         for window, secs, threshold in (("1분", 60, self.one), ("5분", 300, self.five)):
             ref = _reference(hist, now - secs)
             if ref is None:
                 continue
             pct = (price / ref - 1) * 100
-            ratio = abs(pct) / threshold
+            ratio = abs(pct) / (threshold * scale)
             if ratio >= 1 and (best is None or ratio > best[0]):
                 best = (ratio, window, pct)
         if best is None:
             return None
-        _, window, pct = best
+        ratio, window, pct = best
         direction = "up" if pct > 0 else "down"
 
         last = self._last.get(key)
@@ -186,12 +201,12 @@ class MoveDetector:
             if direction == last_dir:
                 if abs(price / base - 1) * 100 >= self.step:
                     self._last[key] = (at, price, last_dir)
-                    return Move(key, direction, pct, window, price, session, "extend")
+                    return Move(key, direction, pct, window, price, session, "extend", ratio)
                 return None
             self._last[key] = (now, price, direction)
-            return Move(key, direction, pct, window, price, session, "reverse")
+            return Move(key, direction, pct, window, price, session, "reverse", ratio)
         self._last[key] = (now, price, direction)
-        return Move(key, direction, pct, window, price, session, "new")
+        return Move(key, direction, pct, window, price, session, "new", ratio)
 
 
 def _reference(hist: deque, at: float) -> float | None:

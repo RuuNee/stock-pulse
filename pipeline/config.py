@@ -873,10 +873,23 @@ WATCH_QUOTE_KR_URL = "https://polling.finance.naver.com/api/realtime/domestic/st
 WATCH_QUOTE_US_URL = "https://polling.finance.naver.com/api/realtime/worldstock/stock/{codes}"
 WATCH_PRICE_SEC = 5
 WATCH_PRICE_IDLE_SEC = 60      # 대상 종목 시장이 전부 닫혀 있을 때
-WATCH_MOVE_1M_PCT = 2.0        # 1분 새 ±2% 이상이면 급변
-WATCH_MOVE_5M_PCT = 3.5        # 5분 새 ±3.5% 이상이면 급변
+# 급변 기준 — 2026-12-02 노이즈 정리. 11/30~12/2 알림 123건 중 68건이 급변이었고, 그중 41건이
+# 세션 시작 10분 안(국장 08:00·09:00, 미장 04:00·09:30 ET)이었다. 같은 종목이 급등↔급락을 오가며
+# 매번 새 알림이 되기도 했다(서진시스템 10분에 6건). 기준을 2%/3.5% → 3%/5% 로 올리고 아래 네 가지를 더했다.
+WATCH_MOVE_1M_PCT = 3.0        # 1분 새 ±3% 이상이면 급변
+WATCH_MOVE_5M_PCT = 5.0        # 5분 새 ±5% 이상이면 급변
+WATCH_MOVE_OFFHOURS_X = 1.5    # 프리·애프터(넥스트레이드 포함)는 거래가 얇아 기준을 이만큼 곱한다
+WATCH_MOVE_OPEN_QUIET_MIN = 10 # 세션이 열리고 이 시간 동안은 급변으로 치지 않는다(시가 흔들림)
+WATCH_MOVE_COOLDOWN_MIN = 180  # 급변 알림 뒤 같은 종목의 새 급변 알림은 이만큼 쉰다
+WATCH_MOVE_STRONG_X = 2.0      # 기준의 이 배수를 넘는 급변은 쉬는 중이어도 알린다(1분 6% 등)
 WATCH_MOVE_STEP_PCT = 3.0      # 알림 뒤 3%p 더 움직이면 같은 메시지의 주가 줄을 고친다
 WATCH_INCIDENT_MIN = 60        # 같은 종목 소식을 한 메시지로 묶는 시간
+
+# 알릴 소식 — 호재·악재(중립 제외) 중 강도 이 이상만. 12/1~2 하루 즉시 판정 110건 중 85건이 중립이었고
+# 중립·약한 소식까지 알림으로 나갔다(11/30~12/2 중립 알림 14건). 강도 2(±2~5%)는 무음, 3(±5% 이상)만 알림음.
+WATCH_MIN_STRENGTH = 2
+WATCH_OUTSIDE_MIN_STRENGTH = 3 # 감시 대상 밖 소식은 강도 3만(보유 종목이 아닐 가능성이 크다)
+WATCH_REPEAT_HOURS = 12        # 같은 종목에 이 시간 안에 알린 제목과 거의 같으면 다시 안 보낸다
 
 # AI 대상 선정 — 최근 이슈·예정된 일정·급등락을 보고 Claude 가 고른다.
 WATCH_TARGET_MAX = 30
@@ -895,8 +908,10 @@ WATCH_SCREEN_SEC = 60          # 새 기사 1차 선별을 모아서 부르는 �
 WATCH_SCREEN_BATCH = 40
 WATCH_SCREEN_MIN_IMPACT = 4    # 0~5. 이 이상만 Opus 확인으로
 WATCH_CONFIRM_MAX_PER_DAY = 12
-# 하루(KST) 상한. 넘으면 선별·확인·대상 선정을 멈추고, 대상 종목의 즉시 판정만
+# 하루(KST) 상한. 넘으면 선별·확인을 멈추고, 대상 종목의 즉시 판정과 대상 선정만
 # 1.5배까지 계속한다. 그 뒤엔 규칙 알림(공식 발표·시세 급변)만 나간다.
+# 대상 선정을 1.5배 쪽에 둔 이유(2026-12-02): 미장 밤사이에 $0.8 을 다 써서(12/2 09:16 KST)
+# 그날 15:40·21:30 선정이 규칙 선정으로 떨어졌다 — 무엇을 지켜볼지가 판정보다 먼저다.
 WATCH_DAILY_BUDGET_USD = 0.8
 
 

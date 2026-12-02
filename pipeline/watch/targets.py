@@ -91,6 +91,19 @@ def due(now: datetime, last: datetime | None) -> bool:
     return False
 
 
+def next_slot(now: datetime) -> datetime:
+    """다음 정해진 선정 시각."""
+    local = now.astimezone(KST)
+    for days in (0, 1):
+        for hhmm in sorted(WATCH_TARGET_TIMES_KST):
+            hour, minute = (int(x) for x in hhmm.split(":"))
+            slot = (local + timedelta(days=days)).replace(hour=hour, minute=minute, second=0,
+                                                          microsecond=0)
+            if slot > local:
+                return slot
+    return local + timedelta(days=1)
+
+
 # --------------------------------------------------------------------------
 # 재료
 # --------------------------------------------------------------------------

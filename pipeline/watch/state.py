@@ -2,7 +2,8 @@
 
 * seen      소스별로 이미 본 항목 id. 소스를 처음 볼 때는 있는 것을 전부 "지난 것"으로
             기록만 하고 알리지 않는다(재설치 직후 알림 폭탄 방지).
-* targets   AI 가 고른 감시 대상과 고른 시각. hot 은 대상 밖에서 알림이 나 잠시 넣은 종목.
+* targets   AI 가 고른 감시 대상과 고른 시각(규칙 선정이면 targetsAuto). hot 은 대상 밖에서
+            알림이 나 잠시 넣은 종목.
 * incidents 종목별로 열려 있는 알림 — 같은 종목 소식을 한 메시지로 묶어 고쳐 쓴다.
 * alerts    최근 보낸 알림 요약 — 재탕 판정과 다음 대상 선정의 재료.
 * budget    오늘(KST) 쓴 Claude 비용.
@@ -31,6 +32,7 @@ class State:
         self._seen_sets = {k: set(v) for k, v in self.seen.items()}
         self.targets: list[dict] = data.get("targets") or []
         self.targets_at: str | None = data.get("targetsAt")
+        self.targets_auto: bool = bool(data.get("targetsAuto"))
         self.hot: list[dict] = data.get("hot") or []
         self.incidents: dict[str, dict] = data.get("incidents") or {}
         self.alerts: list[dict] = data.get("alerts") or []
@@ -76,10 +78,11 @@ class State:
                     out.setdefault(f"{t['market']}:{t['code']}", t)
             return list(out.values())
 
-    def set_targets(self, targets: list[dict], at: datetime) -> None:
+    def set_targets(self, targets: list[dict], at: datetime, *, auto: bool = False) -> None:
         with self._lock:
             self.targets = targets
             self.targets_at = iso(at)
+            self.targets_auto = auto
             self.dirty = True
 
     def add_hot(self, target: dict, hours: float, now: datetime) -> bool:
@@ -109,6 +112,7 @@ class State:
         with self._lock:
             payload = {
                 "seen": self.seen, "targets": self.targets, "targetsAt": self.targets_at,
+                "targetsAuto": self.targets_auto,
                 "hot": self.hot, "incidents": self.incidents, "alerts": self.alerts,
                 "budget": self.budget, "reuters": self.reuters,
             }
